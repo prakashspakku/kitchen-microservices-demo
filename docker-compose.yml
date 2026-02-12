@@ -1,0 +1,26 @@
+version: '3.8'
+services:
+  mongo:
+    image: mongo:7
+    container_name: kitchen-mongo
+    ports: ["27017:27017"]
+    volumes:
+      - mongo_data:/data/db
+  api:
+    build: ./api
+    container_name: kitchen-api
+    environment:
+      - MONGO_URL=mongodb://mongo:27017/kitchen
+    depends_on:
+      - mongo
+    ports:
+      - "3000:3000"
+  web:
+    build: ./web
+    container_name: kitchen-web
+    depends_on:
+      - api
+    ports:
+      - "8080:80"
+volumes:
+  mongo_data:
