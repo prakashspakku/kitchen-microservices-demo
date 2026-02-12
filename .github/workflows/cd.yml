@@ -1,0 +1,83 @@
+name: CD
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+  deployments: write
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: production
+      url: http://localhost # replace with your Ingress/Service URL if available
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set variables
+        id: vars
+        run: |
+          echo "owner=${GITHUB_REPOSITORY_OWNER,,}" >> $GITHUB_OUTPUT
+          echo "sha=${GITHUB_SHA}" >> $GITHUB_OUTPUT
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.repository_owner }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build & Push API image
+        uses: docker/build-push-action@v6
+        with:
+          context: ./api
+          push: true
+          tags: |
+            ghcr.io/${{ steps.vars.outputs.owner }}/kitchen-api:latest
+            ghcr.io/${{ steps.vars.outputs.owner }}/kitchen-api:${{ steps.vars.outputs.sha }}
+
+      - name: Build & Push Web image
+        uses: docker/build-push-action@v6
+        with:
+          context: ./web
+          push: true
+          tags: |
+            ghcr.io/${{ steps.vars.outputs.owner }}/kitchen-web:latest
+            ghcr.io/${{ steps.vars.outputs.owner }}/kitchen-web:${{ steps.vars.outputs.sha }}
+
+      - name: Install kubectl
+        uses: azure/setup-kubectl@v4
+
+      - name: Configure KUBECONFIG
+        run: |
+          echo "${{ secrets.KUBECONFIG }}" > $GITHUB_WORKSPACE/kubeconfig
+          echo "KUBECONFIG=$GITHUB_WORKSPACE/kubeconfig" >> $GITHUB_ENV
+
+      - name: Create namespace (kitchen)
+        run: |
+          kubectl get ns kitchen || kubectl create ns kitchen
+
+      - name: Apply manifests
+        run: |
+          kubectl -n kitchen apply -f k8s/
+          kubectl -n kitchen apply -f monitoring/
+
+      - name: Set images to current build
+        run: |
+          kubectl -n kitchen set image deployment/api api=ghcr.io/${{ steps.vars.outputs.owner }}/kitchen-api:${{ steps.vars.outputs.sha }}
+          kubectl -n kitchen set image deployment/web web=ghcr.io/${{ steps.vars.outputs.owner }}/kitchen-web:${{ steps.vars.outputs.sha }}
+
+      - name: Wait for rollout
+        run: |
+          kubectl -n kitchen rollout status deployment/api --timeout=120s
+          kubectl -n kitchen rollout status deployment/web --timeout=120s
+
+      - name: Show services
+        run: kubectl -n kitchen get svc -o wide
